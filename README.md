@@ -200,7 +200,7 @@ A target's `.conf` selects how its coverage is collected via `TARGET_COVERAGE_MO
 | Mode | Used by | How coverage is collected |
 |---|---|---|
 | `module` (default) | `dm-secdel`, `ipt-so`, `tripso`, `xtables-addons` | kernel gcov: the module's `.gcda` are read from `/sys/kernel/debug/gcov` and paired with the build `.gcno` |
-| `kernel` | `kselftests` | full-kernel gcov: the whole gcov debugfs tree is pulled and each `.gcda` paired with the matching kernel `.gcno` |
+| `kernel` | `kselftests` | full-kernel gcov: the whole gcov debugfs tree is pulled and each `.gcda` paired with the matching kernel `.gcno`; a non-empty `TARGET_COV_PATTERN` scopes the report |
 | `userspace` | `secure_delete`, `iptables`, `cryptsetup` | the tools are built with `gcc --coverage`; their `.gcda` are written to the filesystem at exit (redirected via `GCOV_PREFIX`), pulled back, and paired with the build `.gcno` |
 
 The host-side report rendering (lcov -> HTML -> PDF) is identical for all three.

@@ -225,13 +225,13 @@ test_target() {
         # gcov debugfs tree from the guest and pair each .gcda with the
         # container-side .gcno on the host, exactly as the per-module targets do.
         echo "  -> pulling kernel gcda from the guest debugfs"
-        vm_ssh "$(gcov_guest_tar_all_cmd /root/gcov.tgz)" || true
-        rm -rf "$work/pulled"; mkdir -p "$work/pulled"
-        vm_scp_from /root/gcov.tgz "$work/gcov.tgz" || true
-        [ -s "$work/gcov.tgz" ] && tar xzf "$work/gcov.tgz" -C "$work/pulled" 2>/dev/null
-
+        rm -f "$work/gcov.tgz" || return 1
+        rm -rf "$work/pulled" && mkdir -p "$work/pulled" || return 1
+        vm_ssh "$(gcov_guest_tar_all_cmd /root/gcov.tgz)" || return 1
+        vm_scp_from /root/gcov.tgz "$work/gcov.tgz" || return 1
+        tar xzf "$work/gcov.tgz" -C "$work/pulled" || return 1
         gcov_report_kernel "$work/pulled" "$KERNEL_BUILD_DIR" "$reports" "$TARGET_NAME" \
-            || echo "⚠️  No kernel coverage produced for $TARGET_NAME." >&2
+            "$TARGET_COV_PATTERN" || return 1
     elif [ "${TARGET_COVERAGE_MODE:-module}" = "userspace" ]; then
         # userspace mode (e.g. secure_delete): the target is an out-of-tree
         # *userspace* program built with gcc --coverage, not a kernel module. Its
@@ -279,6 +279,7 @@ run_targets() {
           source "$conf"
           export TARGET_SRC="$UNIT_TESTS_DIR/$TARGET_NAME/src"
           reports="$UNIT_TESTS_DIR/$TARGET_NAME/reports"; mkdir -p "$reports"
+          gcov_clear_report "$reports" || exit 1
           echo "▶ (build) $TARGET_NAME: fetching sources"
           # In "all" the env step already fetched and patched this tree.
           if [ -z "$TARGET_KCONFIG_FILE" ] || [ "${1:-}" != prepared ]; then

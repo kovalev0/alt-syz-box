@@ -91,13 +91,21 @@ tar czf '$out' -C '$dir' .; else tar czf '$out' --files-from /dev/null; fi"
 
 # --- host side ---
 
+# Remove generated results only. Keep the current build and test logs.
+gcov_clear_report() {
+    local dir="${1:?missing report directory}"
+    rm -f -- "$dir"/{coverage.info,coverage.filtered,summary.txt,coverage-summary.txt,report.pdf} &&
+        rm -rf -- "$dir/html"
+}
+
 # _gcov_render_merged MERGED OUT_DIR COV_PATTERN TITLE — run lcov/genhtml over a
 # prepared tree that already holds matching *.gcno and *.gcda side by side, and
 # emit coverage.info, summary.txt, coverage-summary.txt, html/ and report.pdf.
 # Shared by gcov_report() (per-module) and gcov_report_kernel() (kernel-wide).
 _gcov_render_merged() {
     local merged="$1" outdir="$2" pattern="$3" title="${4:-coverage}"
-    mkdir -p "$outdir/html"
+    gcov_clear_report "$outdir" || return 1
+    mkdir -p "$outdir/html" || return 1
 
     # lcov 2.x accepts the richer --ignore-errors set; older lcov does not, so
     # retry with a smaller set and finally with none.
@@ -107,20 +115,33 @@ _gcov_render_merged() {
       || lcov --capture --directory "$merged" --output-file "$outdir/coverage.info" \
              --ignore-errors gcov,source,graph 2>/dev/null \
       || lcov --capture --directory "$merged" --output-file "$outdir/coverage.info" 2>/dev/null \
-      || true
+      || { echo "lcov capture failed for $title" >&2; return 1; }
 
-    # Keep only the target's own sources in the report (empty pattern = keep all,
-    # used for the kernel-wide report).
-    if [ -s "$outdir/coverage.info" ] && [ -n "$pattern" ]; then
-        lcov --extract "$outdir/coverage.info" "*${pattern}*" \
-             --output-file "$outdir/coverage.info" \
-             --ignore-errors unused 2>/dev/null || true
+    # Never publish the unfiltered trace if extraction fails or is empty.
+    if [ -n "$pattern" ]; then
+        local words=() globs=() w
+        read -r -a words <<< "${pattern//$'\n'/ }"
+        for w in "${words[@]}"; do
+            globs+=("*${w}*")
+        done
+        if [ "${#globs[@]}" -eq 0 ] ||
+           ! { lcov --extract "$outdir/coverage.info" "${globs[@]}" \
+                    --output-file "$outdir/coverage.filtered" --ignore-errors unused 2>/dev/null ||
+               lcov --extract "$outdir/coverage.info" "${globs[@]}" \
+                    --output-file "$outdir/coverage.filtered"; } ||
+           ! grep -q '^SF:' "$outdir/coverage.filtered"; then
+            echo "No coverage matching '$pattern' for $title" >&2
+            gcov_clear_report "$outdir"
+            return 1
+        fi
+        mv -f "$outdir/coverage.filtered" "$outdir/coverage.info" || return 1
     fi
 
-    if [ -s "$outdir/coverage.info" ]; then
+    if grep -q '^SF:' "$outdir/coverage.info"; then
         lcov --list "$outdir/coverage.info" > "$outdir/summary.txt" 2>/dev/null || true
-        lcov --summary "$outdir/coverage.info" > "$outdir/coverage-summary.txt" 2>&1 || true
-        genhtml "$outdir/coverage.info" --output-directory "$outdir/html" >/dev/null 2>&1 || true
+        lcov --summary "$outdir/coverage.info" > "$outdir/coverage-summary.txt" 2>&1 || return 1
+        genhtml "$outdir/coverage.info" --output-directory "$outdir/html" >/dev/null 2>&1 \
+            || echo "⚠️  HTML generation failed for $title." >&2
 
         # report.pdf = the genhtml summary page (index.html) rendered as it looks
         # in a browser. The test log stays separate in tests.log (not embedded).
@@ -146,12 +167,15 @@ _gcov_render_merged() {
     return 1
 }
 
-# gcov_report_kernel PULLED_ROOT BUILD_PREFIX OUT_DIR [TITLE]
+# gcov_report_kernel PULLED_ROOT BUILD_PREFIX OUT_DIR [TITLE] [COV_PATTERN]
 #   PULLED_ROOT  — dir where the guest gcov tarball was extracted
 #   BUILD_PREFIX — kernel build dir on the host (holds *.gcno); the same path the
 #                  guest debugfs mirrors
 #   OUT_DIR      — output directory for the report
 #   TITLE        — (optional) label for the PDF/console, e.g. the target name
+#   COV_PATTERN  - (optional) lcov --extract pattern(s) separated by spaces to
+#                  scope the report, e.g. to the drivers under test; empty
+#                  keeps the whole kernel
 #
 # Kernel-wide counterpart of gcov_report(). The kernel is built in the container,
 # so its *.gcno live only under BUILD_PREFIX there. The guest's debugfs exposes
@@ -162,6 +186,7 @@ _gcov_render_merged() {
 # container-side *.gcno of the same relative path, then run lcov on the host.
 gcov_report_kernel() {
     local pulled="$1" prefix="$2" outdir="$3" title="${4:-coverage}"
+    local pattern="${5:-}"
     mkdir -p "$outdir/html"
 
     local total; total=$(find "$pulled" -name '*.gcda' 2>/dev/null | wc -l)
@@ -227,7 +252,7 @@ gcov_report_kernel() {
         echo "      (debugfs build path differs from \$KERNEL_BUILD_DIR)." >&2
     fi
 
-    _gcov_render_merged "$merged" "$outdir" "" "$title"
+    _gcov_render_merged "$merged" "$outdir" "$pattern" "$title"
     local rc=$?
     rm -rf "$merged"
     return $rc

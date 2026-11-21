@@ -23,7 +23,7 @@ the freshly cloned source tree. It must define:
 | `TARGET_NAME` | short identifier (used for report/work dirs) |
 | `TARGET_GIT_URL` | git URL of the module sources |
 | `TARGET_GIT_REF` | branch or tag to check out (e.g. `p11`) |
-| `TARGET_COV_PATTERN` | `lcov --extract` pattern; scopes the report to this module |
+| `TARGET_COV_PATTERN` | `lcov --extract` pattern(s), separated by spaces; scopes the report to this module |
 | `TARGET_GUEST_TEST` | driver filename under `tests/`, run in the guest as root |
 | `TARGET_KCONFIG` | kernel symbols the module needs; enabled in the gcov build |
 
@@ -57,7 +57,9 @@ Optional; defaults to `module`. Selects how a target's coverage is collected:
   the build `.gcno`. Used by `dm-secdel`, `ipt-so`, `tripso`, `xtables-addons`.
 - `kernel` — full-kernel gcov (needs `TARGET_KCONFIG="GCOV_PROFILE_ALL"`). The
   whole gcov debugfs tree is pulled and each `.gcda` paired with the matching
-  kernel `.gcno`. Used by `kselftests`.
+  kernel `.gcno`. Used by `kselftests`. An empty `TARGET_COV_PATTERN` keeps the
+  whole kernel in the report, a non-empty one scopes it (e.g. to the in-tree
+  drivers a target tests).
 - `userspace` — out-of-tree **userspace** program built with `gcc --coverage`.
   There is nothing in the kernel gcov debugfs; instead the instrumented binaries
   write their `.gcda` to the filesystem at exit via libgcov. The in-guest driver
