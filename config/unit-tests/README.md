@@ -107,6 +107,16 @@ netfilter kernel. If any enabled target sets it, the shared symbol list
 `config/unit-tests/netfilter-kconfig.list` is added to the kernel configuration
 (on top of each target's own `TARGET_KCONFIG`).
 
+## TARGET_KCONFIG_FILE
+
+Optional. Set the path relative to the target checkout (e.g. `kernel.config`
+for `usb-gadget-tests`). The orchestrator requests each `CONFIG_<SYM>=y` or
+`CONFIG_<SYM>=m` symbol as built-in, subject to Kconfig dependencies, and
+checks the resulting `.config` along with the `TARGET_KCONFIG` symbols.
+The `env` step fetches these sources before configuring the kernel and
+fails if the fragment is unavailable or has no enabled symbols. The `all`
+command reuses the same checkout for the build.
+
 ## Per-target source patches
 
 Patches under `patches/unit-tests/<target>/*.patch` are applied to a target's

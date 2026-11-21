@@ -92,29 +92,44 @@ select_targets() {
     fi
 }
 
-# Aggregate TARGET_KCONFIG across all enabled targets into a unique list. If any
-# enabled target sets TARGET_NETFILTER=1, prepend the shared netfilter symbol
-# list (config/unit-tests/netfilter-kconfig.list) so network modules build and
-# run against a realistic netfilter kernel.
+# Read the target's config fragment from the same checkout as the build.
+# Only y/m options are requested. Kconfig still resolves dependencies.
+kconfig_file_symbols() {
+    local file symbols
+    [ -n "${TARGET_KCONFIG_FILE:-}" ] || return 0
+    file=$(realpath -e -- "$TARGET_SRC/$TARGET_KCONFIG_FILE") || return 1
+    if [[ $TARGET_KCONFIG_FILE == /* || $file != "$(realpath -e -- "$TARGET_SRC")"/* ||
+          ! -f $file || ! -r $file ]]; then
+        echo "$TARGET_NAME: invalid config fragment: $TARGET_KCONFIG_FILE" >&2
+        return 1
+    fi
+    symbols=$(sed -n 's/^CONFIG_\([A-Za-z0-9_][A-Za-z0-9_]*\)=[ym][[:space:]]*$/\1/p' "$file") || return 1
+    [ -n "$symbols" ] || { echo "$file: no enabled symbols" >&2; return 1; }
+    printf '%s\n' "$symbols"
+}
+
+# Fetch targets that supply a fragment before the kernel is configured.
+# Use a subshell per target so its variables cannot leak into the next one.
 aggregate_kconfig() {
-    local conf want_netfilter=0
+    local conf
     {
         for conf in $(select_targets); do
             (
-                TARGET_KCONFIG=""; TARGET_NETFILTER=""
+                TARGET_KCONFIG=""; TARGET_NETFILTER=""; TARGET_KCONFIG_FILE=""
+                TARGET_NAME=""; TARGET_GIT_URL=""; TARGET_GIT_REF="p11"
                 # shellcheck disable=SC1090
-                source "$conf"
+                source "$conf" || exit 1
+                if [ "${TARGET_NETFILTER:-0}" = 1 ]; then
+                    sed '/^#/d' "$UNIT_TESTS_NETFILTER_KCONFIG" || exit 1
+                fi
                 echo "$TARGET_KCONFIG"
-                [ "${TARGET_NETFILTER:-0}" = "1" ] && echo "__NETFILTER__"
-            )
+                if [ -n "$TARGET_KCONFIG_FILE" ]; then
+                    export TARGET_SRC="$UNIT_TESTS_DIR/$TARGET_NAME/src"
+                    fetch_target >&2 || exit 1
+                    kconfig_file_symbols || exit 1
+                fi
+            ) || return 1
         done
-    } | {
-        local list; list="$(cat)"
-        case "$list" in
-            *__NETFILTER__*)
-                grep -vE '^#|^$' "$UNIT_TESTS_NETFILTER_KCONFIG" 2>/dev/null ;;
-        esac
-        echo "$list" | grep -v '__NETFILTER__'
     } | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' '
 }
 
@@ -122,7 +137,8 @@ aggregate_kconfig() {
 
 prepare_env() {
     echo "▶ (unit-tests) Preparing environment (gcov kernel, qemu, image)..."
-    local kconfig; kconfig="$(aggregate_kconfig)"
+    local kconfig
+    kconfig="$(aggregate_kconfig)" || die "could not read target kernel settings"
     echo "ℹ️  Extra kernel config for targets: ${kconfig:-<none>}"
 
     EXTRA_KCONFIG_ENABLE="$kconfig" EXTRA_KCONFIG_DISABLE="WERROR" \
@@ -257,28 +273,37 @@ run_targets() {
     for conf in $confs; do
         ( TARGET_NAME=""; TARGET_GIT_URL=""; TARGET_GIT_REF="p11"
           TARGET_COV_PATTERN=""; TARGET_GUEST_TEST=""; TARGET_KCONFIG=""
+          TARGET_KCONFIG_FILE=""
           unset -f target_build 2>/dev/null || true
           # shellcheck disable=SC1090
           source "$conf"
           export TARGET_SRC="$UNIT_TESTS_DIR/$TARGET_NAME/src"
           reports="$UNIT_TESTS_DIR/$TARGET_NAME/reports"; mkdir -p "$reports"
           echo "▶ (build) $TARGET_NAME: fetching sources"
-          fetch_target || { echo "❌ fetch failed for $TARGET_NAME"; exit 1; }
+          # In "all" the env step already fetched and patched this tree.
+          if [ -z "$TARGET_KCONFIG_FILE" ] || [ "${1:-}" != prepared ]; then
+              fetch_target || { echo "❌ fetch failed for $TARGET_NAME"; exit 1; }
+          fi
 
-          # Verify that every symbol in TARGET_KCONFIG is present in the built
-          # kernel's .config. Missing symbols mean prepare_env was run without
-          # this target in TARGETS (or before the target's conf was updated).
-          # Warn early rather than letting the compiler abort with a cryptic
-          # #error inside the module sources.
-          if [ -n "${TARGET_KCONFIG:-}" ] && [ -f "$KERNEL_BUILD_DIR/.config" ]; then
+          # Verify that every symbol in TARGET_KCONFIG (and TARGET_KCONFIG_FILE)
+          # is present in the built kernel's .config. Missing symbols mean
+          # prepare_env was run without this target in TARGETS (or before the
+          # target's conf was updated). Warn early rather than letting the
+          # compiler abort with a cryptic #error inside the module sources.
+          ksyms="${TARGET_KCONFIG:-}"
+          if [ -n "${TARGET_KCONFIG_FILE:-}" ]; then
+              fragment=$(kconfig_file_symbols) || exit 1
+              ksyms="$ksyms $fragment"
+          fi
+          if [ -n "${ksyms//[[:space:]]/}" ] && [ -f "$KERNEL_BUILD_DIR/.config" ]; then
               local missing=""
-              for ksym in $TARGET_KCONFIG; do
-                  grep -qE "^CONFIG_${ksym}=[ym]" "$KERNEL_BUILD_DIR/.config" \
+              for ksym in $ksyms; do
+                  grep -qE "^CONFIG_${ksym}=[ym]$" "$KERNEL_BUILD_DIR/.config" \
                       || missing="$missing CONFIG_${ksym}"
               done
               if [ -n "$missing" ]; then
                   echo "⚠️  $TARGET_NAME: kernel .config is missing:$missing"
-                  echo "   The kernel was built without this target's kconfig."
+                  echo "   Check the target configuration and its dependencies."
                   echo "   Re-run with: TARGETS=\"$TARGET_NAME\" $(basename "$0") env"
                   echo "   then retry:  TARGETS=\"$TARGET_NAME\" $(basename "$0") run"
               fi
@@ -373,7 +398,7 @@ case "${1:-all}" in
         done ;;
     env)       prepare_env ;;
     run)       run_targets ;;
-    all)       prepare_env; run_targets ;;
+    all)       prepare_env; run_targets prepared ;;
     *)         echo "Error: unknown command '$1'"; help; exit 1 ;;
 esac
 
