@@ -155,6 +155,7 @@ to run.
 | `iptables` | ✅ | netfilter userspace tools; runs the project's own `make check` |
 | `cryptsetup` | ✅ | LUKS/dm-crypt userspace; runs the project's own `make check` |
 | `kselftests` | ❌ | Linux kernel self-tests (full-kernel gcov; opt-in only) |
+| `usb-gadget-tests` | no | in-tree USB drivers tested by raw-gadget device emulators (full-kernel gcov; opt-in only) |
 
 Most targets are out-of-tree **kernel modules**. `secure_delete`, `iptables` and
 `cryptsetup` are out-of-tree **userspace** packages built with `gcc --coverage`;
@@ -178,16 +179,39 @@ TARGETS="kselftests" ./run-all.sh unit-tests
 TARGETS="kselftests dm-secdel" ./run-all.sh unit-tests
 ```
 
+`usb-gadget-tests` runs the tests of
+[usb-gadget-tests](https://github.com/kovalev0/usb-gadget-tests): userspace
+emulators of USB devices (raw-gadget + dummy_hcd), each one exercises an in-tree
+USB driver and compares its output with the expected result. The tests to run
+are listed in `USB_GADGET_TESTS`, test names or shell patterns matched against
+`tests/list.txt` of the repository; without it the whole `tests/list.txt` is
+run. `USB_GADGET_TESTS_REF` selects another branch or tag of the repository
+(default: `main`). The kernel symbols the drivers need are taken from
+`kernel.config` of the repository (`TARGET_KCONFIG_FILE`).
+
+```bash
+# Selected tests
+TARGETS="usb-gadget-tests" USB_GADGET_TESTS="serial-ch341 yurex" \
+    ./run-all.sh unit-tests
+
+# All the serial tests of tests/list.txt of another branch
+TARGETS="usb-gadget-tests" USB_GADGET_TESTS="serial-*" \
+    USB_GADGET_TESTS_REF="my-branch" ./run-all.sh unit-tests
+```
+
+`tests.log` holds the output of `check.sh` (`[Ok]`, `[Failed]` with the diff,
+`[Skip]`, `[Timeout]`), a `RESULT usb-gadget-tests: PASS|FAIL (ok N, failed N,
+timeout N, skipped N)` line and matching kernel diagnostics. An invalid
+selection or build failure stops that target. The runner still collects
+coverage on a test failure and returns a failing status. A pass requires at
+least one success and a result for each requested test.
+
 #### Kernel instrumentation
 
-By default only **`CONFIG_GCOV_KERNEL=y`** is set (the gcov framework without
-full-kernel profiling). Before each module is compiled the orchestrator injects
-`GCOV_PROFILE := y` into its Makefile so the kernel build system instruments
-only that module's translation units — no overhead elsewhere.
-
-For `kselftests`, `TARGET_KCONFIG="GCOV_PROFILE_ALL"` enables full-kernel
-instrumentation so that every kernel path exercised by the self-tests accumulates
-coverage data.
+The gcov build in `scripts/02-build-kernel.sh` requests both
+`CONFIG_GCOV_KERNEL=y` and `CONFIG_GCOV_PROFILE_ALL=y`. Before each
+kernel-mode test run the orchestrator resets the counters. Counts include
+any other kernel activity during the measurement interval.
 
 Sanitizers (KASAN, UBSAN, LOCKDEP, fault injection) are **off by default** to
 avoid slowdown and spurious panics from out-of-tree modules. Enable them with
@@ -200,7 +224,7 @@ A target's `.conf` selects how its coverage is collected via `TARGET_COVERAGE_MO
 | Mode | Used by | How coverage is collected |
 |---|---|---|
 | `module` (default) | `dm-secdel`, `ipt-so`, `tripso`, `xtables-addons` | kernel gcov: the module's `.gcda` are read from `/sys/kernel/debug/gcov` and paired with the build `.gcno` |
-| `kernel` | `kselftests` | full-kernel gcov: the whole gcov debugfs tree is pulled and each `.gcda` paired with the matching kernel `.gcno`; a non-empty `TARGET_COV_PATTERN` scopes the report |
+| `kernel` | `kselftests`, `usb-gadget-tests` | full-kernel gcov: the whole gcov debugfs tree is pulled and each `.gcda` paired with the matching kernel `.gcno`; a non-empty `TARGET_COV_PATTERN` scopes the report |
 | `userspace` | `secure_delete`, `iptables`, `cryptsetup` | the tools are built with `gcc --coverage`; their `.gcda` are written to the filesystem at exit (redirected via `GCOV_PREFIX`), pulled back, and paired with the build `.gcno` |
 
 The host-side report rendering (lcov -> HTML -> PDF) is identical for all three.

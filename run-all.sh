@@ -93,6 +93,8 @@ case "$COMMAND" in
         docker exec \
             ${TARGETS:+-e "TARGETS=$TARGETS"} \
             ${ENABLE_SANITIZERS:+-e "ENABLE_SANITIZERS=$ENABLE_SANITIZERS"} \
+            ${USB_GADGET_TESTS:+-e "USB_GADGET_TESTS=$USB_GADGET_TESTS"} \
+            ${USB_GADGET_TESTS_REF:+-e "USB_GADGET_TESTS_REF=$USB_GADGET_TESTS_REF"} \
             "$CONTAINER_NAME" "./scripts/06-run-unit-tests.sh" "${@:2}"
         echo "ℹ️ Coverage reports are under ./volume/unit-tests/<target>/reports/ on the host."
         ;;

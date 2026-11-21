@@ -57,9 +57,10 @@ Optional; defaults to `module`. Selects how a target's coverage is collected:
   the build `.gcno`. Used by `dm-secdel`, `ipt-so`, `tripso`, `xtables-addons`.
 - `kernel` — full-kernel gcov (needs `TARGET_KCONFIG="GCOV_PROFILE_ALL"`). The
   whole gcov debugfs tree is pulled and each `.gcda` paired with the matching
-  kernel `.gcno`. Used by `kselftests`. An empty `TARGET_COV_PATTERN` keeps the
-  whole kernel in the report, a non-empty one scopes it (e.g. to the in-tree
-  drivers a target tests).
+  kernel `.gcno`. Used by `kselftests` and `usb-gadget-tests`. An empty
+  `TARGET_COV_PATTERN` keeps the whole kernel in the report, a non-empty one
+  scopes it (`usb-gadget-tests` keeps the directories of the drivers under
+  test).
 - `userspace` — out-of-tree **userspace** program built with `gcc --coverage`.
   There is nothing in the kernel gcov debugfs; instead the instrumented binaries
   write their `.gcda` to the filesystem at exit via libgcov. The in-guest driver

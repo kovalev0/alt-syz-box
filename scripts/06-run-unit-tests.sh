@@ -60,6 +60,9 @@ help() {
     echo ""
     echo "Environment:"
     echo "  TARGETS=\"name1 name2\"   Restrict to a subset of the catalog."
+    echo "  USB_GADGET_TESTS=\"...\"  Tests of the usb-gadget-tests target, names or"
+    echo "                          patterns (default: its tests/list.txt)."
+    echo "  USB_GADGET_TESTS_REF=.. Branch or tag of usb-gadget-tests (default: main)."
     echo ""
     echo "Flags (can appear anywhere):"
     echo "  --keep-vm       Leave the guest running at the end (for debugging)."
@@ -203,7 +206,7 @@ fetch_target() {
 test_target() {
     local gdir="/root/ut/$TARGET_NAME"
     local work="$UNIT_TESTS_DIR/$TARGET_NAME"
-    local reports="$work/reports"
+    local reports="$work/reports" test_rc=0
     mkdir -p "$reports"
 
     echo "  -> shipping sources to the guest"
@@ -213,7 +216,11 @@ test_target() {
     vm_scp_to "$UNIT_TESTS_TESTS_DIR/$TARGET_GUEST_TEST" "$gdir/test.sh" || return 1
 
     echo "  -> running $TARGET_GUEST_TEST in the guest (log: $reports/tests.log)"
-    vm_ssh "cd $gdir && sh test.sh" 2>&1 | tee "$reports/tests.log" || true
+    if [ "${TARGET_COVERAGE_MODE:-module}" = kernel ]; then
+        vm_ssh "echo 1 > '$GCOV_DEBUGFS/reset'" || return 1
+    fi
+    # Keep useful coverage even if some guest tests failed.
+    vm_ssh "cd $gdir && sh test.sh" 2>&1 | tee "$reports/tests.log" || test_rc=1
 
     echo "  -> collecting coverage"
     if [ "${TARGET_COVERAGE_MODE:-module}" = "kernel" ]; then
@@ -249,7 +256,7 @@ test_target() {
         [ -s "$work/gcov.tgz" ] && tar xzf "$work/gcov.tgz" -C "$work/pulled" 2>/dev/null
 
         gcov_report "$TARGET_SRC" "$work/pulled" "$TARGET_SRC" \
-            "$TARGET_COV_PATTERN" "$reports" "$TARGET_NAME"
+            "$TARGET_COV_PATTERN" "$reports" "$TARGET_NAME" || return 1
     else
         vm_ssh "$(gcov_guest_tar_cmd "$TARGET_SRC" /root/gcov.tgz)" || true
         rm -rf "$work/pulled"; mkdir -p "$work/pulled"
@@ -257,8 +264,9 @@ test_target() {
         [ -s "$work/gcov.tgz" ] && tar xzf "$work/gcov.tgz" -C "$work/pulled" 2>/dev/null
 
         gcov_report "$TARGET_SRC" "$work/pulled" "$TARGET_SRC" \
-            "$TARGET_COV_PATTERN" "$reports" "$TARGET_NAME"
+            "$TARGET_COV_PATTERN" "$reports" "$TARGET_NAME" || return 1
     fi
+    return "$test_rc"
 }
 
 run_targets() {
@@ -269,7 +277,7 @@ run_targets() {
     [ -f "$IMAGE_PATH" ]     || die "image not built — run: $(basename "$0") env"
 
     # Phase 1: fetch and build every target module on the host (container).
-    local conf built=()
+    local conf built=() failed=0
     for conf in $confs; do
         ( TARGET_NAME=""; TARGET_GIT_URL=""; TARGET_GIT_REF="p11"
           TARGET_COV_PATTERN=""; TARGET_GUEST_TEST=""; TARGET_KCONFIG=""
@@ -280,6 +288,7 @@ run_targets() {
           export TARGET_SRC="$UNIT_TESTS_DIR/$TARGET_NAME/src"
           reports="$UNIT_TESTS_DIR/$TARGET_NAME/reports"; mkdir -p "$reports"
           gcov_clear_report "$reports" || exit 1
+          rm -f "$reports/build.log" "$reports/tests.log" || exit 1
           echo "▶ (build) $TARGET_NAME: fetching sources"
           # In "all" the env step already fetched and patched this tree.
           if [ -z "$TARGET_KCONFIG_FILE" ] || [ "${1:-}" != prepared ]; then
@@ -310,11 +319,18 @@ run_targets() {
               fi
           fi
 
-          echo "▶ (build) $TARGET_NAME: building module(s) against the gcov kernel"
-          target_build 2>&1 | tee "$reports/build.log"; _rc=${PIPESTATUS[0]:-0}
-          [ "$_rc" -eq 0 ] || echo "⚠️  build reported errors for $TARGET_NAME (see build.log)"
-        ) && built+=("$conf")
+          echo "▶ (build) $TARGET_NAME: building target"
+          target_build 2>&1 | tee "$reports/build.log" || {
+              echo "❌ build failed for $TARGET_NAME (see build.log)" >&2
+              exit 1
+          }
+        ) && built+=("$conf") || failed=1
     done
+
+    if [ "${#built[@]}" -eq 0 ]; then
+        print_summary "$confs"
+        return 1
+    fi
 
     # Phase 2: boot the guest once and run each target's tests in turn.
     vm_boot "$UNIT_TESTS_DIR/vm_boot.log" || die "VM did not boot"
@@ -329,7 +345,10 @@ run_targets() {
         source "$conf"
         export TARGET_SRC="$UNIT_TESTS_DIR/$TARGET_NAME/src"
         echo "==================== $TARGET_NAME ===================="
-        test_target || echo "⚠️  $TARGET_NAME: test/collect step had errors"
+        test_target || {
+            echo "⚠️  $TARGET_NAME: test/collect step had errors" >&2
+            failed=1
+        }
     done
 
     if [ "$KEEP_VM" = "0" ]; then
@@ -338,6 +357,7 @@ run_targets() {
         echo "ℹ️  --keep-vm: guest left running (SSH port ${VM_SSH_PORT:-22010})"
     fi
     print_summary "$confs"
+    return "$failed"
 }
 
 print_summary() {
@@ -398,8 +418,8 @@ case "${1:-all}" in
                 && echo "  - $_n  (use: TARGETS=\"$_n\" ./run-all.sh unit-tests)"
         done ;;
     env)       prepare_env ;;
-    run)       run_targets ;;
-    all)       prepare_env; run_targets prepared ;;
+    run)       run_targets || exit 1 ;;
+    all)       prepare_env; run_targets prepared || exit 1 ;;
     *)         echo "Error: unknown command '$1'"; help; exit 1 ;;
 esac
 
