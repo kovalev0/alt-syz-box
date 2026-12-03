@@ -120,7 +120,7 @@ if [[ "$TRIM_CRASHES" == "true" ]]; then
 import os, re, sys
 
 crashes_dir = sys.argv[1]
-KEEP = 3
+KEEP = 1
 total_removed = 0
 
 for crash_name in sorted(os.listdir(crashes_dir)):
