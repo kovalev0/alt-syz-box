@@ -37,6 +37,17 @@ fi
 COMMAND=${1:-all}
 CONTAINER_NAME=$DEFAULT_CONTAINER_NAME
 
+# Only the volume is shared with the container. Use a unique mirror so
+# a failed clone cannot destroy an existing checkout or a user directory.
+mirror_usb_gadget_tests() {
+    [ -n "${USB_GADGET_TESTS_URL:-}" ] && [ -d "$USB_GADGET_TESTS_URL" ] || return 0
+    mkdir -p ./volume/unit-tests
+    usb_mirror=$(mktemp -d ./volume/unit-tests/usb-gadget-tests.XXXXXXXX)
+    trap 'rm -rf -- "$usb_mirror"' EXIT
+    git clone -q --mirror --no-local -- "$USB_GADGET_TESTS_URL" "$usb_mirror"
+    USB_GADGET_TESTS_URL="/home/user/${usb_mirror#./}"
+}
+
 run_build() {
     echo "▶ (build) Building Docker image..."
     ./build-docker-image.sh
@@ -89,12 +100,14 @@ case "$COMMAND" in
     unit-tests)
         run_build
         run_container
+        mirror_usb_gadget_tests
         echo "▶ (unit-tests) Running the unit-test coverage flow inside the container..."
         docker exec \
             ${TARGETS:+-e "TARGETS=$TARGETS"} \
             ${ENABLE_SANITIZERS:+-e "ENABLE_SANITIZERS=$ENABLE_SANITIZERS"} \
             ${USB_GADGET_TESTS:+-e "USB_GADGET_TESTS=$USB_GADGET_TESTS"} \
             ${USB_GADGET_TESTS_REF:+-e "USB_GADGET_TESTS_REF=$USB_GADGET_TESTS_REF"} \
+            ${USB_GADGET_TESTS_URL:+-e "USB_GADGET_TESTS_URL=$USB_GADGET_TESTS_URL"} \
             "$CONTAINER_NAME" "./scripts/06-run-unit-tests.sh" "${@:2}"
         echo "ℹ️ Coverage reports are under ./volume/unit-tests/<target>/reports/ on the host."
         ;;

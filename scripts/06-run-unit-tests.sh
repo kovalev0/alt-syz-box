@@ -63,6 +63,8 @@ help() {
     echo "  USB_GADGET_TESTS=\"...\"  Tests of the usb-gadget-tests target, names or"
     echo "                          patterns (default: its tests/list.txt)."
     echo "  USB_GADGET_TESTS_REF=.. Branch or tag of usb-gadget-tests (default: main)."
+    echo "  USB_GADGET_TESTS_URL=.. Repository to clone (default: GitHub)."
+    echo "                          run-all.sh also accepts a local directory."
     echo ""
     echo "Flags (can appear anywhere):"
     echo "  --keep-vm       Leave the guest running at the end (for debugging)."

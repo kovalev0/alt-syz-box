@@ -186,7 +186,11 @@ USB driver and compares its output with the expected result. The tests to run
 are listed in `USB_GADGET_TESTS`, test names or shell patterns matched against
 `tests/list.txt` of the repository; without it the whole `tests/list.txt` is
 run. `USB_GADGET_TESTS_REF` selects another branch or tag of the repository
-(default: `main`). The kernel symbols the drivers need are taken from
+(default: `main`). Set `USB_GADGET_TESTS_URL` to a different remote or a
+local Git directory. For a local checkout, `run-all.sh` creates a temporary
+mirror under `./volume/unit-tests/` for the duration of the command. Only
+committed changes on the selected branch or tag are tested.
+The kernel symbols the drivers need are taken from
 `kernel.config` of the repository (`TARGET_KCONFIG_FILE`).
 
 ```bash
@@ -196,6 +200,11 @@ TARGETS="usb-gadget-tests" USB_GADGET_TESTS="serial-ch341 yurex" \
 
 # All the serial tests of tests/list.txt of another branch
 TARGETS="usb-gadget-tests" USB_GADGET_TESTS="serial-*" \
+    USB_GADGET_TESTS_REF="my-branch" ./run-all.sh unit-tests
+
+# The same from a local clone on the host
+TARGETS="usb-gadget-tests" USB_GADGET_TESTS="serial-*" \
+    USB_GADGET_TESTS_URL=~/src/usb-gadget-tests \
     USB_GADGET_TESTS_REF="my-branch" ./run-all.sh unit-tests
 ```
 
