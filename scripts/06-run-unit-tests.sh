@@ -185,20 +185,27 @@ fetch_target() {
         mkdir -p "$TARGET_SRC"
         return 0
     fi
+    local url="$TARGET_GIT_URL" fallback="${TARGET_GIT_URL/#git:\/\//https://}"
     if [ -d "$TARGET_SRC/.git" ]; then
-        git -C "$TARGET_SRC" fetch --depth=1 origin "$TARGET_GIT_REF" >/dev/null 2>&1 || true
-        git -C "$TARGET_SRC" checkout -q FETCH_HEAD 2>/dev/null \
-            || git -C "$TARGET_SRC" pull --ff-only >/dev/null 2>&1 || true
-        git -C "$TARGET_SRC" reset --hard -q 2>/dev/null || true
-        git -C "$TARGET_SRC" clean -fdq 2>/dev/null || true
+        # The previous run may have used a different local mirror or ref.
+        git -C "$TARGET_SRC" remote set-url origin "$url" || return 1
+        if ! git -C "$TARGET_SRC" fetch -q --depth=1 --no-tags origin "$TARGET_GIT_REF"; then
+            [ "$fallback" != "$url" ] || return 1
+            git -C "$TARGET_SRC" remote set-url origin "$fallback" || return 1
+            git -C "$TARGET_SRC" fetch -q --depth=1 --no-tags origin "$TARGET_GIT_REF" || return 1
+        fi
+        # Discard the previous generated tests/list.txt and local patches in
+        # this managed checkout before switching revisions.
+        git -C "$TARGET_SRC" checkout -q -f --detach FETCH_HEAD || return 1
+        git -C "$TARGET_SRC" clean -fdq || return 1
     else
-        rm -rf "$TARGET_SRC"; mkdir -p "$(dirname "$TARGET_SRC")"
-        git clone --depth=1 --branch "$TARGET_GIT_REF" "$TARGET_GIT_URL" "$TARGET_SRC" \
-            2>/dev/null \
-        || git clone --depth=1 --branch "$TARGET_GIT_REF" \
-            "$(echo "$TARGET_GIT_URL" | sed 's|^git://|https://|')" "$TARGET_SRC" \
-        || return 1
+        mkdir -p "$(dirname "$TARGET_SRC")" || return 1
+        if ! git clone --depth=1 --branch "$TARGET_GIT_REF" -- "$url" "$TARGET_SRC"; then
+            [ "$fallback" != "$url" ] || return 1
+            git clone --depth=1 --branch "$TARGET_GIT_REF" -- "$fallback" "$TARGET_SRC" || return 1
+        fi
     fi
+    git -C "$TARGET_SRC" log -1 --format='  source: %H' || return 1
     apply_target_patches
 }
 
