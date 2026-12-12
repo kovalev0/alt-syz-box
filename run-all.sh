@@ -24,6 +24,7 @@ help() {
     echo "  unit-tests    Build a gcov kernel, build the out-of-tree target modules,"
     echo "                run their tests in a VM and collect per-module coverage."
     echo "                unit-tests [all|run] --coverage-file drivers/usb/serial/ch341.c"
+    echo "                run reuses the local Docker image if available."
     echo "  all           Run all stages: build, container, setup, fuzzer (default)."
     echo ""
     echo "Options:"
@@ -52,6 +53,20 @@ mirror_usb_gadget_tests() {
 run_build() {
     echo "▶ (build) Building Docker image..."
     ./build-docker-image.sh
+}
+
+# Flags may precede the subcommand. Leave validation to 06-run-unit-tests.sh.
+unit_tests_run_only() {
+    while (( $# )); do
+        case "$1" in
+            run) return 0 ;;
+            --coverage-file) (( $# > 1 )) || return 1; shift ;;
+            --coverage-file=*|--keep-vm|--sanitizers) ;;
+            *) return 1 ;;
+        esac
+        shift
+    done
+    return 1
 }
 
 run_container() {
@@ -99,7 +114,11 @@ case "$COMMAND" in
         run_fuzzer
         ;;
     unit-tests)
-        run_build
+        if unit_tests_run_only "${@:2}" && docker image inspect "$DEFAULT_IMAGE_NAME" >/dev/null 2>&1; then
+            echo "ℹ️ (build) Reusing local Docker image '$DEFAULT_IMAGE_NAME'."
+        else
+            run_build
+        fi
         run_container
         mirror_usb_gadget_tests
         echo "▶ (unit-tests) Running the unit-test coverage flow inside the container..."

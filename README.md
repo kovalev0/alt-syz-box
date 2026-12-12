@@ -219,8 +219,16 @@ least one success and a result for each requested test.
 
 For kernel-mode targets (`usb-gadget-tests` and `kselftests`), use
 `--coverage-file` with a literal path relative to the kernel source root.
-Use `run` to reuse a prepared kernel, QEMU and image. Omit `run` to prepare
-the environment first.
+Omit `run` the first time to prepare the kernel, QEMU and guest image.
+For subsequent tests, `./run-all.sh unit-tests run` reuses that environment
+and skips the Docker build if the image named in `project.env` exists
+locally. A missing Docker image is built on demand. This does not prepare
+a missing guest environment. The selected tests are still built and run.
+
+Use `./run-all.sh build` to refresh the image after changing the Dockerfile
+or files copied into it. A running container keeps its original image.
+Once its jobs have finished, stop it before the next invocation to pick
+up the new image.
 
 ```bash
 TARGETS=usb-gadget-tests USB_GADGET_TESTS=serial-ch341 \
