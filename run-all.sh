@@ -23,6 +23,7 @@ help() {
     echo "  fuzzer        Start the fuzzer in the background."
     echo "  unit-tests    Build a gcov kernel, build the out-of-tree target modules,"
     echo "                run their tests in a VM and collect per-module coverage."
+    echo "                unit-tests [all|run] --coverage-file drivers/usb/serial/ch341.c"
     echo "  all           Run all stages: build, container, setup, fuzzer (default)."
     echo ""
     echo "Options:"

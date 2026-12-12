@@ -15,9 +15,8 @@
 #
 # Coverage model (kernel): the drivers under test are in-tree and the kernel is
 # built with GCOV_PROFILE_ALL, so their counters are under
-# /sys/kernel/debug/gcov. The orchestrator pulls the whole gcov debugfs tree
-# after this driver and pairs the .gcda with the kernel .gcno on the host
-# (gcov_report_kernel), nothing is collected here.
+# /sys/kernel/debug/gcov. The orchestrator collects counters and pairs
+# them with kernel notes on the host. --coverage-file selects one object.
 # The orchestrator uses sh. check.sh needs bash, as does PIPESTATUS.
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 

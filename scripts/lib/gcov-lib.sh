@@ -137,6 +137,12 @@ _gcov_render_merged() {
         mv -f "$outdir/coverage.filtered" "$outdir/coverage.info" || return 1
     fi
 
+    _gcov_render_info "$outdir" "$title"
+}
+
+# Shared text, HTML and PDF output for an already scoped tracefile.
+_gcov_render_info() {
+    local outdir="$1" title="$2"
     if grep -q '^SF:' "$outdir/coverage.info"; then
         lcov --list "$outdir/coverage.info" > "$outdir/summary.txt" 2>/dev/null || true
         lcov --summary "$outdir/coverage.info" > "$outdir/coverage-summary.txt" 2>&1 || return 1
@@ -158,7 +164,7 @@ _gcov_render_merged() {
                  | grep -Eo '[0-9.]+%' | head -1)"
         echo "✅ $title: lines ${rate:-n/a}"
         echo "   text:  $outdir/summary.txt"
-        echo "   HTML:  $outdir/html/index.html"
+        [ -f "$outdir/html/index.html" ] && echo "   HTML:  $outdir/html/index.html"
         [ -f "$outdir/report.pdf" ] && echo "   PDF:   $outdir/report.pdf"
         return 0
     fi
@@ -166,6 +172,71 @@ _gcov_render_merged() {
     echo "⚠️  lcov produced no data for $title." >&2
     return 1
 }
+
+# Accept one literal C translation unit relative to the kernel source tree.
+# A header can contribute to many objects and has no corresponding .gcda.
+gcov_check_file_name() {
+    local file="$1"
+    if [[ ! $file =~ ^([a-zA-Z0-9_+.-]+/)*[a-zA-Z0-9_+.-]+\.c$ ||
+          /$file/ == */../* || /$file/ == */./* ]]; then
+        echo "Expected a relative kernel .c path, e.g. drivers/usb/serial/ark3116.c" >&2
+        return 1
+    fi
+}
+
+# Resolve both trees after the env step. Refuse aliases outside the trees,
+# missing notes, and paths that would need quoting in the remote command.
+gcov_check_kernel_file() {
+    local file="$1" src="$2" build="$3" source_path notes
+    gcov_check_file_name "$file" || return 1
+    source_path="$src/$file"
+    notes="$build/${file%.c}.gcno"
+    if [[ ! -f $source_path || $(realpath -e -- "$source_path") != "$source_path" ]]; then
+        echo "Kernel source unavailable or non-canonical: $source_path" >&2
+        return 1
+    fi
+    if [[ ! -s $notes || ! -f $notes || $(realpath -e -- "$notes") != "$notes" ]]; then
+        echo "No matching gcov notes: $notes. Check Kconfig and rebuild with env." >&2
+        return 1
+    fi
+    if [[ $GCOV_DEBUGFS$build == *"'"* ]]; then
+        echo "Unsupported quote in gcov debugfs or build path" >&2
+        return 1
+    fi
+}
+
+# Only this counter is reset and read. Debugfs reports size zero, so read
+# to EOF via a non-interactive SSH stream, never scp the pseudo-file.
+gcov_report_kernel_file() (
+    local file="$1" src="$2" build="$3" outdir="$4" title="$5"
+    local stem="${file%.c}" tmp
+    gcov_clear_report "$outdir" || return 1
+    tmp=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$tmp"' EXIT
+    mkdir -p "$tmp/obj" "$outdir/html" || return 1
+    cp -- "$build/$stem.gcno" "$tmp/obj/${stem##*/}.gcno" || return 1
+    local data="$tmp/obj/${stem##*/}.gcda"
+    if ! vm_ssh "cat < '$GCOV_DEBUGFS$build/$stem.gcda'" > "$data" || [ ! -s "$data" ]; then
+        echo "Missing or unreadable guest counter: $stem.gcda" >&2
+        return 1
+    fi
+
+    # A single object may also contain code from several inline headers.
+    # Require exactly the requested source and fail on mismatched notes.
+    if ! lcov --capture --directory "$tmp/obj" --base-directory "$build" \
+              --include "$src/$file" --rc geninfo_unexecuted_blocks=1 \
+              --output-file "$tmp/coverage.info" ||
+       ! awk -v want="SF:$src/$file" '
+           /^SF:/ { if ($0 != want) wrong = 1; files++ }
+           /^DA:/ { lines++ }
+           END { exit (wrong || files != 1 || !lines) }
+       ' "$tmp/coverage.info"; then
+        echo "No valid coverage for $file. Check the running kernel and build tree." >&2
+        return 1
+    fi
+    mv -- "$tmp/coverage.info" "$outdir/coverage.info" || return 1
+    _gcov_render_info "$outdir" "$title ($file)"
+)
 
 # gcov_report_kernel PULLED_ROOT BUILD_PREFIX OUT_DIR [TITLE] [COV_PATTERN]
 #   PULLED_ROOT  — dir where the guest gcov tarball was extracted

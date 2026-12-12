@@ -215,6 +215,33 @@ selection or build failure stops that target. The runner still collects
 coverage on a test failure and returns a failing status. A pass requires at
 least one success and a result for each requested test.
 
+#### Coverage of one kernel source file
+
+For kernel-mode targets (`usb-gadget-tests` and `kselftests`), use
+`--coverage-file` with a literal path relative to the kernel source root.
+Use `run` to reuse a prepared kernel, QEMU and image. Omit `run` to prepare
+the environment first.
+
+```bash
+TARGETS=usb-gadget-tests USB_GADGET_TESTS=serial-ch341 \
+    ./run-all.sh unit-tests run --coverage-file drivers/usb/serial/ch341.c
+```
+
+This overrides `TARGET_COV_PATTERN` for the report. It does not choose the
+tests or change kernel instrumentation. The runner resets and reads just
+the requested object's debugfs counter, streams it over SSH and uses the
+matching build notes. The new report replaces the previous report for
+this target. It includes only the selected source, even when the object
+includes instrumented inline functions from headers.
+
+The file must have its own matching `.gcno` and a live `.gcda` before the
+test starts. A header or a C file included by another translation unit
+has no dedicated counter. Missing or inconsistent data fail the run
+without falling back to whole-kernel coverage.
+
+Run `bash scripts/tests/coverage-file.sh` with GCC and lcov to exercise
+the file filter locally without launching a VM.
+
 #### Kernel instrumentation
 
 The gcov build in `scripts/02-build-kernel.sh` requests both

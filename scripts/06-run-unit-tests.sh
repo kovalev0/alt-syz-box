@@ -47,7 +47,7 @@ aggregate_extra_packages() {
 }
 
 help() {
-    echo "Usage: $(basename "$0") [command]"
+    echo "Usage: $(basename "$0") [command] [flags]"
     echo ""
     echo "Build a gcov kernel, build the catalog's target modules against it,"
     echo "run their tests in a VM and collect per-module coverage."
@@ -67,6 +67,8 @@ help() {
     echo "                          run-all.sh also accepts a local directory."
     echo ""
     echo "Flags (can appear anywhere):"
+    echo "  --coverage-file PATH    Only measure this kernel .c file, relative to"
+    echo "                          the source tree (kernel targets, all/run)."
     echo "  --keep-vm       Leave the guest running at the end (for debugging)."
     echo "  --sanitizers    Enable KASAN/UBSAN/LOCKDEP kernel sanitizers."
     echo ""
@@ -136,6 +138,28 @@ aggregate_kconfig() {
             ) || return 1
         done
     } | tr ' ' '\n' | sed '/^$/d' | sort -u | tr '\n' ' '
+}
+
+# Validate target modes before an expensive env build or VM boot.
+check_coverage_targets() {
+    local conf confs name
+    local -a names=()
+    if [ -n "${TARGETS:-}" ]; then
+        read -r -a names <<< "${TARGETS//$'\n'/ }"
+        for name in "${names[@]}"; do
+            [[ $name =~ ^[[:alnum:]_][[:alnum:]_.+-]*$ &&
+               -f $UNIT_TESTS_TARGETS_DIR/$name.conf ]] || die "unknown target: $name"
+        done
+    fi
+    confs="$(select_targets)"
+    [ -n "$confs" ] || die "no targets selected"
+    for conf in $confs; do
+        (
+            TARGET_COVERAGE_MODE=module
+            # shellcheck disable=SC1090
+            source "$conf" && [ "$TARGET_COVERAGE_MODE" = kernel ]
+        ) || die "--coverage-file requires kernel mode for every target (check ${conf##*/})"
+    done
 }
 
 # --- environment preparation ------------------------------------------------
@@ -225,14 +249,23 @@ test_target() {
     vm_scp_to "$UNIT_TESTS_TESTS_DIR/$TARGET_GUEST_TEST" "$gdir/test.sh" || return 1
 
     echo "  -> running $TARGET_GUEST_TEST in the guest (log: $reports/tests.log)"
-    if [ "${TARGET_COVERAGE_MODE:-module}" = kernel ]; then
+    if [ -n "$COVERAGE_FILE" ]; then
+        local counter="$GCOV_DEBUGFS$KERNEL_BUILD_DIR/${COVERAGE_FILE%.c}.gcda"
+        vm_ssh "test -f '$counter' && echo 1 > '$counter'" ||
+            { echo "Cannot reset guest counter: $counter" >&2; return 1; }
+    elif [ "${TARGET_COVERAGE_MODE:-module}" = kernel ]; then
         vm_ssh "echo 1 > '$GCOV_DEBUGFS/reset'" || return 1
     fi
     # Keep useful coverage even if some guest tests failed.
     vm_ssh "cd $gdir && sh test.sh" 2>&1 | tee "$reports/tests.log" || test_rc=1
 
     echo "  -> collecting coverage"
-    if [ "${TARGET_COVERAGE_MODE:-module}" = "kernel" ]; then
+    if [ -n "$COVERAGE_FILE" ]; then
+        echo "  -> pulling only ${COVERAGE_FILE%.c}.gcda"
+        gcov_report_kernel_file "$COVERAGE_FILE" "$KERNEL_DIR" "$KERNEL_BUILD_DIR" \
+            "$reports" "$TARGET_NAME" || return 1
+        return "$test_rc"
+    elif [ "${TARGET_COVERAGE_MODE:-module}" = "kernel" ]; then
         # kselftests mode: kernel-wide gcov. The kernel is built in the
         # container, so its .gcno live only under $KERNEL_BUILD_DIR there; the
         # guest's debugfs exposes the matching .gcda but its .gcno are symlinks
@@ -284,6 +317,9 @@ run_targets() {
     [ -n "$confs" ] || die "no targets found in $UNIT_TESTS_TARGETS_DIR"
     [ -f "$KERNEL_BZIMAGE" ] || die "kernel not built — run: $(basename "$0") env"
     [ -f "$IMAGE_PATH" ]     || die "image not built — run: $(basename "$0") env"
+    if [ -n "$COVERAGE_FILE" ]; then
+        gcov_check_kernel_file "$COVERAGE_FILE" "$KERNEL_DIR" "$KERNEL_BUILD_DIR" || return 1
+    fi
 
     # Phase 1: fetch and build every target module on the host (container).
     local conf built=() failed=0
@@ -374,6 +410,7 @@ print_summary() {
     local sumfile="$UNIT_TESTS_DIR/summary.txt"
     {
         echo "alt-syz-box unit-tests coverage summary"
+        if [ -n "$COVERAGE_FILE" ]; then echo "Kernel file: $COVERAGE_FILE"; fi
         echo "Generated: $(date '+%Y-%m-%d %H:%M:%S')"
         echo ""
     } > "$sumfile"
@@ -407,14 +444,40 @@ print_summary() {
 # --- entry point ------------------------------------------------------------
 
 KEEP_VM=0
-for _f in "$@"; do case "$_f" in
-    --keep-vm)    KEEP_VM=1 ;;
-    --sanitizers) export ENABLE_SANITIZERS=1 ;;
-esac; done
+COVERAGE_FILE=""
+command_name=""
+while (( $# )); do
+    case "$1" in
+        -h|--help)    help; exit 0 ;;
+        --keep-vm)    KEEP_VM=1 ;;
+        --sanitizers) export ENABLE_SANITIZERS=1 ;;
+        --coverage-file|--coverage-file=*)
+            [ -z "$COVERAGE_FILE" ] || die "specify --coverage-file only once"
+            if [ "$1" = --coverage-file ]; then
+                (( $# >= 2 )) || die "--coverage-file requires a path"
+                shift
+                COVERAGE_FILE=$1
+            else
+                COVERAGE_FILE=${1#*=}
+            fi
+            COVERAGE_FILE=${COVERAGE_FILE#./}
+            gcov_check_file_name "$COVERAGE_FILE" || exit 1
+            ;;
+        all|env|run|list)
+            [ -z "$command_name" ] || die "only one command may be specified"
+            command_name=$1 ;;
+        *) die "unknown argument '$1' (see --help)" ;;
+    esac
+    shift
+done
+command_name=${command_name:-all}
+if [ -n "$COVERAGE_FILE" ]; then
+    [[ $command_name == all || $command_name == run ]] ||
+        die "--coverage-file requires all or run"
+    check_coverage_targets
+fi
 
-case "${1:-all}" in
-    -h|--help) help; exit 0 ;;
-    --keep-vm|--sanitizers) : ;; # already parsed above
+case "$command_name" in
     list)
         echo "Targets enabled in the default run:"
         for c in $(select_targets); do echo "  - $(basename "$c" .conf)"; done
@@ -429,7 +492,6 @@ case "${1:-all}" in
     env)       prepare_env ;;
     run)       run_targets || exit 1 ;;
     all)       prepare_env; run_targets prepared || exit 1 ;;
-    *)         echo "Error: unknown command '$1'"; help; exit 1 ;;
 esac
 
-echo "✅ Unit-tests command '${1:-all}' finished."
+echo "✅ Unit-tests command '$command_name' finished."
