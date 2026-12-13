@@ -45,6 +45,10 @@ check 'image ps exec' unit-tests run --coverage-file "$file"
 grep -Fxq "exec -e TARGETS=$TARGETS -e USB_GADGET_TESTS=$USB_GADGET_TESTS $DEFAULT_CONTAINER_NAME ./scripts/06-run-unit-tests.sh run --coverage-file $file" calls
 check 'image ps exec' unit-tests --keep-vm --coverage-file "$file" run
 check 'image ps exec' unit-tests --coverage-file="$file" --sanitizers run
+USB_GADGET_TESTS="serial-*"
+touch serial-should-not-expand
+check 'image ps exec' unit-tests run --coverage-file drivers/usb/serial
+grep -Fxq "exec -e TARGETS=$TARGETS -e USB_GADGET_TESTS=serial-* $DEFAULT_CONTAINER_NAME ./scripts/06-run-unit-tests.sh run --coverage-file drivers/usb/serial" calls
 rm running
 check 'image ps start exec' unit-tests run
 check 'build ps exec' unit-tests all

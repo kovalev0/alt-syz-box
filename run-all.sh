@@ -24,6 +24,7 @@ help() {
     echo "  unit-tests    Build a gcov kernel, build the out-of-tree target modules,"
     echo "                run their tests in a VM and collect per-module coverage."
     echo "                unit-tests [all|run] --coverage-file drivers/usb/serial/ch341.c"
+    echo "                unit-tests [all|run] --coverage-file drivers/usb/serial"
     echo "                run reuses the local Docker image if available."
     echo "  all           Run all stages: build, container, setup, fuzzer (default)."
     echo ""

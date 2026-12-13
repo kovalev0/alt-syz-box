@@ -173,69 +173,132 @@ _gcov_render_info() {
     return 1
 }
 
-# Accept one literal C translation unit relative to the kernel source tree.
-# A header can contribute to many objects and has no corresponding .gcda.
-gcov_check_file_name() {
-    local file="$1"
-    if [[ ! $file =~ ^([a-zA-Z0-9_+.-]+/)*[a-zA-Z0-9_+.-]+\.c$ ||
-          /$file/ == */../* || /$file/ == */./* ]]; then
-        echo "Expected a relative kernel .c path, e.g. drivers/usb/serial/ark3116.c" >&2
+# Check syntax before the env step. The kernel tree may not exist yet.
+gcov_check_path_name() {
+    local path="$1"
+    if [[ $path == -* || ! $path =~ ^[a-zA-Z0-9_+.-]+(/[a-zA-Z0-9_+.-]+)*$ ||
+          /$path/ == */../* || /$path/ == */./* ]]; then
+        echo "Expected a relative kernel .c file or directory: $path" >&2
         return 1
     fi
 }
 
 # Resolve both trees after the env step. Refuse aliases outside the trees,
 # missing notes, and paths that would need quoting in the remote command.
-gcov_check_kernel_file() {
-    local file="$1" src="$2" build="$3" source_path notes
-    gcov_check_file_name "$file" || return 1
-    source_path="$src/$file"
-    notes="$build/${file%.c}.gcno"
-    if [[ ! -f $source_path || $(realpath -e -- "$source_path") != "$source_path" ]]; then
+gcov_check_kernel_path() {
+    local path="$1" src="$2" build="$3" source_path notes
+    gcov_check_path_name "$path" || return 1
+    source_path="$src/$path"
+    if [[ ! -e $source_path || $(realpath -e -- "$source_path") != "$source_path" ]]; then
         echo "Kernel source unavailable or non-canonical: $source_path" >&2
-        return 1
-    fi
-    if [[ ! -s $notes || ! -f $notes || $(realpath -e -- "$notes") != "$notes" ]]; then
-        echo "No matching gcov notes: $notes. Check Kconfig and rebuild with env." >&2
         return 1
     fi
     if [[ $GCOV_DEBUGFS$build == *"'"* ]]; then
         echo "Unsupported quote in gcov debugfs or build path" >&2
         return 1
     fi
+    if [[ -d $source_path ]]; then
+        notes="$build/$path"
+        if [[ -d $notes && $(realpath -e -- "$notes") == "$notes" &&
+              -n $(find "$notes" -type f -name '*.gcno' -size +0c -print -quit) ]]; then
+            return 0
+        fi
+    elif [[ -f $source_path && $path == *.c ]]; then
+        notes="$build/${path%.c}.gcno"
+        if [[ -s $notes && -f $notes && $(realpath -e -- "$notes") == "$notes" ]]; then
+            return 0
+        fi
+    else
+        echo "Expected a kernel .c file or directory: $path" >&2
+        return 1
+    fi
+    echo "No matching gcov notes: $notes. Check Kconfig and rebuild with env." >&2
+    return 1
 }
 
-# Only this counter is reset and read. Debugfs reports size zero, so read
-# to EOF via a non-interactive SSH stream, never scp the pseudo-file.
-gcov_report_kernel_file() (
-    local file="$1" src="$2" build="$3" outdir="$4" title="$5"
-    local stem="${file%.c}" tmp
+# One SSH call per phase. debugfs reports zero sizes, so read each live
+# counter to EOF before archiving it. Keep relative paths for nested objects.
+gcov_guest_dir_cmd() {
+    printf "cd '%s' || exit 1\nmode=%s\n" "$1" "$2"
+    cat <<'GUEST'
+set -e
+stage=${TMPDIR:-/tmp}/gcov-dir.$$
+mkdir -m 700 "$stage"
+trap 'rm -rf "$stage"' EXIT
+find . -type f -name '*.gcda' > "$stage/list"
+[ -s "$stage/list" ] || { echo "No live counters under $PWD" >&2; exit 1; }
+while IFS= read -r f; do
+    if [ "$mode" = reset ]; then
+        echo 1 > "$f"
+    else
+        mkdir -p "$stage/data/${f%/*}"
+        cat < "$f" > "$stage/data/$f"
+    fi
+done < "$stage/list"
+if [ "$mode" = collect ]; then tar czf - -C "$stage/data" .; fi
+GUEST
+}
+
+# Pair only the counters found under the selected debugfs directory with
+# build notes at the same relative paths. Never fall back to the full tree.
+_gcov_collect_kernel_dir() {
+    local dir="$1" tmp="$2" data rel notes count=0
+    vm_ssh "$(gcov_guest_dir_cmd "$GCOV_DEBUGFS$dir" collect)" > "$tmp/counters.tgz" ||
+        return 1
+    tar xzf "$tmp/counters.tgz" -C "$tmp/obj" || return 1
+    while IFS= read -r -d '' data; do
+        rel=${data#"$tmp/obj/"}
+        notes="$dir/${rel%.gcda}.gcno"
+        if [[ ! -s $data || ! -f $notes || ! -s $notes ||
+              $(realpath -e -- "$notes") != "$notes" ]]; then
+            echo "Empty counter or missing build notes for $dir/$rel" >&2
+            return 1
+        fi
+        cp -- "$notes" "${data%.gcda}.gcno" || return 1
+        count=$((count + 1))
+    done < <(find "$tmp/obj" -type f -name '*.gcda' -print0)
+    (( count > 0 )) || { echo "No counters captured for $dir" >&2; return 1; }
+    echo "  -> paired $count kernel counters under $dir"
+}
+
+gcov_report_kernel_path() (
+    local path="$1" src="$2" build="$3" outdir="$4" title="$5"
+    local stem="${path%.c}" tmp include="$src/$path" tree=0
     gcov_clear_report "$outdir" || return 1
     tmp=$(mktemp -d) || return 1
     trap 'rm -rf -- "$tmp"' EXIT
     mkdir -p "$tmp/obj" "$outdir/html" || return 1
-    cp -- "$build/$stem.gcno" "$tmp/obj/${stem##*/}.gcno" || return 1
-    local data="$tmp/obj/${stem##*/}.gcda"
-    if ! vm_ssh "cat < '$GCOV_DEBUGFS$build/$stem.gcda'" > "$data" || [ ! -s "$data" ]; then
-        echo "Missing or unreadable guest counter: $stem.gcda" >&2
-        return 1
+    if [[ -d $src/$path ]]; then
+        _gcov_collect_kernel_dir "$build/$path" "$tmp" || return 1
+        include="$src/$path/*"
+        tree=1
+    else
+        cp -- "$build/$stem.gcno" "$tmp/obj/${stem##*/}.gcno" || return 1
+        local data="$tmp/obj/${stem##*/}.gcda"
+        if ! vm_ssh "cat < '$GCOV_DEBUGFS$build/$stem.gcda'" > "$data" || [ ! -s "$data" ]; then
+            echo "Missing or unreadable guest counter: $stem.gcda" >&2
+            return 1
+        fi
     fi
 
-    # A single object may also contain code from several inline headers.
-    # Require exactly the requested source and fail on mismatched notes.
+    # Objects can include inline code from headers outside the requested
+    # scope. Check the exact file or slash-delimited subtree before publishing.
     if ! lcov --capture --directory "$tmp/obj" --base-directory "$build" \
-              --include "$src/$file" --rc geninfo_unexecuted_blocks=1 \
+              --include "$include" --rc geninfo_unexecuted_blocks=1 \
               --output-file "$tmp/coverage.info" ||
-       ! awk -v want="SF:$src/$file" '
-           /^SF:/ { if ($0 != want) wrong = 1; files++ }
+       ! awk -v want="SF:$src/$path" -v tree="$tree" '
+           /^SF:/ {
+               if (tree ? index($0, want "/") != 1 : $0 != want) wrong = 1
+               files++
+           }
            /^DA:/ { lines++ }
-           END { exit (wrong || files != 1 || !lines) }
+           END { exit (wrong || !files || (!tree && files != 1) || !lines) }
        ' "$tmp/coverage.info"; then
-        echo "No valid coverage for $file. Check the running kernel and build tree." >&2
+        echo "No valid coverage for $path. Check the running kernel and build tree." >&2
         return 1
     fi
     mv -- "$tmp/coverage.info" "$outdir/coverage.info" || return 1
-    _gcov_render_info "$outdir" "$title ($file)"
+    _gcov_render_info "$outdir" "$title ($path)"
 )
 
 # gcov_report_kernel PULLED_ROOT BUILD_PREFIX OUT_DIR [TITLE] [COV_PATTERN]

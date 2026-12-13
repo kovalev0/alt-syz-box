@@ -15,7 +15,8 @@
 #
 # Coverage model (kernel): the drivers under test are in-tree and the kernel is
 # built with GCOV_PROFILE_ALL, so their counters are under
-# /sys/kernel/debug/gcov. The orchestrator collects counters and pairs
+# /sys/kernel/debug/gcov. Directory mode covers the selected subtree.
+# In single-file mode the orchestrator streams counters and pairs
 # them with kernel notes on the host. --coverage-file selects one object.
 # The orchestrator uses sh. check.sh needs bash, as does PIPESTATUS.
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi

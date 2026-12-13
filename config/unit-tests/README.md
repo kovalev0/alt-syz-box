@@ -56,8 +56,9 @@ Optional; defaults to `module`. Selects how a target's coverage is collected:
   the kernel gcov debugfs (`/sys/kernel/debug/gcov<build-path>`) and paired with
   the build `.gcno`. Used by `dm-secdel`, `ipt-so`, `tripso`, `xtables-addons`.
 - `kernel` — full-kernel gcov (needs `TARGET_KCONFIG="GCOV_PROFILE_ALL"`). The
-  `--coverage-file path/to/source.c` option resets, streams and reports one
-  object only. By default the whole debugfs tree is pulled and each
+  `--coverage-file` option accepts a kernel-relative `.c` file or directory.
+  It resets and collects one object or the selected subtree, respectively.
+  Without it the whole debugfs tree is pulled and each
   `.gcda` is paired with the matching kernel `.gcno`. Used by `kselftests`
   and `usb-gadget-tests`. An empty
   `TARGET_COV_PATTERN` keeps the whole kernel in the report, a non-empty one

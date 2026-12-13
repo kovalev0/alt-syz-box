@@ -215,10 +215,11 @@ selection or build failure stops that target. The runner still collects
 coverage on a test failure and returns a failing status. A pass requires at
 least one success and a result for each requested test.
 
-#### Coverage of one kernel source file
+#### Coverage of a kernel file or directory
 
 For kernel-mode targets (`usb-gadget-tests` and `kselftests`), use
-`--coverage-file` with a literal path relative to the kernel source root.
+`--coverage-file` with a literal `.c` file or directory relative to the kernel
+source root. Use `USB_GADGET_TESTS` independently to choose which tests run.
 Omit `run` the first time to prepare the kernel, QEMU and guest image.
 For subsequent tests, `./run-all.sh unit-tests run` reuses that environment
 and skips the Docker build if the image named in `project.env` exists
@@ -235,20 +236,26 @@ TARGETS=usb-gadget-tests USB_GADGET_TESTS=serial-ch341 \
     ./run-all.sh unit-tests run --coverage-file drivers/usb/serial/ch341.c
 ```
 
-This overrides `TARGET_COV_PATTERN` for the report. It does not choose the
-tests or change kernel instrumentation. The runner resets and reads just
-the requested object's debugfs counter, streams it over SSH and uses the
-matching build notes. The new report replaces the previous report for
-this target. It includes only the selected source, even when the object
-includes instrumented inline functions from headers.
+To run every `serial-*` entry from `tests/list.txt` and collect only the
+USB serial directory, including subdirectories, use
 
-The file must have its own matching `.gcno` and a live `.gcda` before the
-test starts. A header or a C file included by another translation unit
-has no dedicated counter. Missing or inconsistent data fail the run
+```bash
+TARGETS=usb-gadget-tests USB_GADGET_TESTS='serial-*' \
+    ./run-all.sh unit-tests run --coverage-file drivers/usb/serial
+```
+
+The path overrides `TARGET_COV_PATTERN` without changing instrumentation.
+Only live counters under that path are reset and read. The guest sends
+the directory in one archive. The host pairs counters with build notes by
+relative path and limits the new report to the selected file or subtree.
+Paths with a trailing slash are accepted for directories.
+
+A single `.c` file needs its own `.gcno` and live `.gcda`. Directory mode needs
+at least one live counter. Missing or inconsistent data fail the run
 without falling back to whole-kernel coverage.
 
-Run `bash scripts/tests/coverage-file.sh` with GCC and lcov to exercise
-the file filter locally without launching a VM.
+Run `bash scripts/tests/coverage-file.sh` with GCC and lcov to test both
+filters locally without launching a VM.
 
 #### Kernel instrumentation
 

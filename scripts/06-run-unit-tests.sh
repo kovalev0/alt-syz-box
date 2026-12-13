@@ -67,8 +67,8 @@ help() {
     echo "                          run-all.sh also accepts a local directory."
     echo ""
     echo "Flags (can appear anywhere):"
-    echo "  --coverage-file PATH    Only measure this kernel .c file, relative to"
-    echo "                          the source tree (kernel targets, all/run)."
+    echo "  --coverage-file PATH    Measure one kernel .c file or directory, relative"
+    echo "                          to the source tree (kernel targets, all/run)."
     echo "  --keep-vm       Leave the guest running at the end (for debugging)."
     echo "  --sanitizers    Enable KASAN/UBSAN/LOCKDEP kernel sanitizers."
     echo ""
@@ -249,7 +249,11 @@ test_target() {
     vm_scp_to "$UNIT_TESTS_TESTS_DIR/$TARGET_GUEST_TEST" "$gdir/test.sh" || return 1
 
     echo "  -> running $TARGET_GUEST_TEST in the guest (log: $reports/tests.log)"
-    if [ -n "$COVERAGE_FILE" ]; then
+    if [[ -n $COVERAGE_FILE && -d $KERNEL_DIR/$COVERAGE_FILE ]]; then
+        local subtree="$GCOV_DEBUGFS$KERNEL_BUILD_DIR/$COVERAGE_FILE"
+        vm_ssh "$(gcov_guest_dir_cmd "$subtree" reset)" ||
+            { echo "Cannot reset guest counters: $subtree" >&2; return 1; }
+    elif [ -n "$COVERAGE_FILE" ]; then
         local counter="$GCOV_DEBUGFS$KERNEL_BUILD_DIR/${COVERAGE_FILE%.c}.gcda"
         vm_ssh "test -f '$counter' && echo 1 > '$counter'" ||
             { echo "Cannot reset guest counter: $counter" >&2; return 1; }
@@ -261,8 +265,8 @@ test_target() {
 
     echo "  -> collecting coverage"
     if [ -n "$COVERAGE_FILE" ]; then
-        echo "  -> pulling only ${COVERAGE_FILE%.c}.gcda"
-        gcov_report_kernel_file "$COVERAGE_FILE" "$KERNEL_DIR" "$KERNEL_BUILD_DIR" \
+        echo "  -> collecting only $COVERAGE_FILE"
+        gcov_report_kernel_path "$COVERAGE_FILE" "$KERNEL_DIR" "$KERNEL_BUILD_DIR" \
             "$reports" "$TARGET_NAME" || return 1
         return "$test_rc"
     elif [ "${TARGET_COVERAGE_MODE:-module}" = "kernel" ]; then
@@ -318,7 +322,7 @@ run_targets() {
     [ -f "$KERNEL_BZIMAGE" ] || die "kernel not built — run: $(basename "$0") env"
     [ -f "$IMAGE_PATH" ]     || die "image not built — run: $(basename "$0") env"
     if [ -n "$COVERAGE_FILE" ]; then
-        gcov_check_kernel_file "$COVERAGE_FILE" "$KERNEL_DIR" "$KERNEL_BUILD_DIR" || return 1
+        gcov_check_kernel_path "$COVERAGE_FILE" "$KERNEL_DIR" "$KERNEL_BUILD_DIR" || return 1
     fi
 
     # Phase 1: fetch and build every target module on the host (container).
@@ -410,7 +414,11 @@ print_summary() {
     local sumfile="$UNIT_TESTS_DIR/summary.txt"
     {
         echo "alt-syz-box unit-tests coverage summary"
-        if [ -n "$COVERAGE_FILE" ]; then echo "Kernel file: $COVERAGE_FILE"; fi
+        if [[ -n $COVERAGE_FILE && -d $KERNEL_DIR/$COVERAGE_FILE ]]; then
+            echo "Kernel directory: $COVERAGE_FILE"
+        elif [ -n "$COVERAGE_FILE" ]; then
+            echo "Kernel file: $COVERAGE_FILE"
+        fi
         echo "Generated: $(date '+%Y-%m-%d %H:%M:%S')"
         echo ""
     } > "$sumfile"
@@ -461,7 +469,8 @@ while (( $# )); do
                 COVERAGE_FILE=${1#*=}
             fi
             COVERAGE_FILE=${COVERAGE_FILE#./}
-            gcov_check_file_name "$COVERAGE_FILE" || exit 1
+            COVERAGE_FILE=${COVERAGE_FILE%/}
+            gcov_check_path_name "$COVERAGE_FILE" || exit 1
             ;;
         all|env|run|list)
             [ -z "$command_name" ] || die "only one command may be specified"
