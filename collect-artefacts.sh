@@ -4,15 +4,21 @@
 #
 # Copyright (C) 2026 Vasiliy Kovalev <kovalev@altlinux.org>
 
-source "$(dirname "$0")/project.env"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/project.env"
 
 if [[ "$1" == "-h" || "$1" == "--help" ]]; then
     cat <<USAGE
 Usage: $(basename "$0") [--with-rawcover] [--trim-crashes]
                         [--with-analysis-table] [--with-page-snapshot]
+       $(basename "$0") --unit-tests
 
-Runs artefact collection inside container '$DEFAULT_CONTAINER_NAME'.
+Collects fuzzing artefacts inside container '$DEFAULT_CONTAINER_NAME'.
 The resulting archive is placed in ./volume/workdir-*/ on the host.
+
+  --unit-tests            Archive ./volume/unit-tests on the host, excluding
+                          src and coverage.info. Use this flag on its own.
+                          Output: ./volume/unit-tests_<TIMESTAMP>.tar.xz
 
   --with-rawcover         Also include vmlinux and rawcover in the archive.
   --trim-crashes          Trim repeated log/report/machineInfo files to 3 most recent.
@@ -30,6 +36,13 @@ fi
 EXTRA_ARGS=()
 for arg in "$@"; do
     case "$arg" in
+        --unit-tests)
+            if (( $# != 1 )); then
+                echo "ERROR: --unit-tests must be used alone" >&2
+                exit 1
+            fi
+            export UNIT_TESTS_DIR="$SCRIPT_DIR/volume/unit-tests"
+            exec "$SCRIPT_DIR/scripts/tools/collect-artefacts.sh" --unit-tests ;;
         --with-rawcover|--trim-crashes|--with-analysis-table|--with-page-snapshot)
             EXTRA_ARGS+=("$arg") ;;
         *) echo "ERROR: unknown argument: $arg" >&2; exit 1 ;;

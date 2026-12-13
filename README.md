@@ -364,6 +364,21 @@ docker exec -it alt-syz-box-container ./scripts/run-vm.sh -p 2222
 
 ## 5. Artefact Collection
 
+### Unit tests
+
+After a test run, collect the results on the host with GNU tar and xz.
+The container can be stopped.
+
+```bash
+./collect-artefacts.sh --unit-tests
+```
+
+`./volume/unit-tests_<TIMESTAMP>.tar.xz` preserves the `unit-tests/` tree,
+including `summary.txt`, `vm_boot.log` and every target's logs, HTML and PDF
+reports. It omits `src` and `coverage.info` without changing the original files.
+
+### Fuzzing
+
 `collect-artefacts.sh` — full collection (run on host)
 
 Runs the collection pipeline inside the container via `docker exec`. The resulting

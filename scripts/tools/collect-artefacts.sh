@@ -4,10 +4,10 @@
 #
 # Copyright (C) 2026 Vasiliy Kovalev <kovalev@altlinux.org>
 #
-# collect-artefacts.sh — collect fuzzing artefacts into a compressed .tar.xz
-# archive placed in the syzkaller workdir.
+# collect-artefacts.sh — archive fuzzing artefacts or unit-test results.
+# --unit-tests reads the shared volume directly, without syz-manager.
 #
-# Archive layout:
+# Fuzzing archive layout:
 #   artefacts_<TIMESTAMP>/
 #     crashes/
 #     corpus.db
@@ -41,11 +41,39 @@
 set -eo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$SCRIPT_DIR/../../project.env"
-source "$SCRIPT_DIR/../01-setup-env.sh" &>/dev/null
+# The host wrapper supplies the path in its own checkout.
+if [[ ${1:-} != --unit-tests || -z ${UNIT_TESTS_DIR:-} ]]; then
+    source "$SCRIPT_DIR/../../project.env"
+    source "$SCRIPT_DIR/../01-setup-env.sh" &>/dev/null
+fi
 
 die()  { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "  $*"; }
+
+if [[ ${1:-} == --unit-tests ]]; then
+    (( $# == 1 )) || die "--unit-tests must be used alone"
+    [[ -d "$UNIT_TESTS_DIR" ]] || die "unit-test results not found: $UNIT_TESTS_DIR"
+    [[ -n $(find -H "$UNIT_TESTS_DIR" -name src -prune -o \
+        -type f ! -name coverage.info -print -quit) ]] \
+        || die "no unit-test results to archive"
+
+    # Keep archives next to the input tree so later runs never include them.
+    OUTPUT="${UNIT_TESTS_DIR%/}_$(date +%Y%m%d_%H%M%S).tar.xz"
+    TEMP=$(mktemp "${OUTPUT}.tmp.XXXXXXXX")
+    trap 'rm -f -- "$TEMP"' EXIT
+    echo "▶ Archiving unit-test results ..."
+    XZ_OPT="-9e -T0" tar -cJf "$TEMP" -C "$UNIT_TESTS_DIR" \
+        --exclude=src --exclude=coverage.info \
+        --transform='flags=rh;s,^\.,unit-tests,' .
+    # Two collections in the same second must not overwrite each other.
+    if [[ -e "$OUTPUT" ]]; then
+        OUTPUT="${OUTPUT%.tar.xz}_${TEMP##*.}.tar.xz"
+    fi
+    mv -nT -- "$TEMP" "$OUTPUT"
+    [[ ! -e "$TEMP" ]] || die "archive already exists: $OUTPUT"
+    echo "✅ Archive ready: $OUTPUT ($(du -sh "$OUTPUT" | cut -f1))"
+    exit 0
+fi
 
 WITH_RAWCOVER="false"
 TRIM_CRASHES="false"
@@ -58,10 +86,14 @@ while [[ $# -gt 0 ]]; do
             cat <<USAGE
 Usage: $(basename "$0") [--with-rawcover] [--trim-crashes]
                         [--with-analysis-table] [--with-page-snapshot]
+       $(basename "$0") --unit-tests
 
 Collects all fuzzing artefacts into a .tar.xz archive in \$SYZKALLER_WORKDIR.
 
 OPTIONS
+  --unit-tests            Archive unit-test results next to \$UNIT_TESTS_DIR,
+                          excluding src and coverage.info. Use alone.
+
   --with-rawcover         Also include vmlinux and rawcover in the archive.
                           Useful for post-processing coverage with addr2line.
                           Disabled by default due to size.
